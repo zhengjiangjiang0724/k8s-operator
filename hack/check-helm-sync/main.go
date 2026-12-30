@@ -154,7 +154,7 @@ func checkCRD(docs []map[string]any) error {
 
 	if !reflect.DeepEqual(expectedSpec, helmSpecCopy) {
 		return fmt.Errorf(
-			"Helm CRD spec (chart/webapp-operator/templates/crd.yaml) drifted from %s",
+			"helm CRD spec (chart/webapp-operator/templates/crd.yaml) drifted from %s",
 			configCRDPath,
 		)
 	}
@@ -306,7 +306,7 @@ func comparePolicyRules(label string, expected, actual []rbacv1.PolicyRule) erro
 	actNorm := normalizeRules(actual)
 	if !reflect.DeepEqual(expNorm, actNorm) {
 		return fmt.Errorf(
-			"Helm RBAC %s drifted from config/rbac:\nexpected:\n  %s\nactual:\n  %s",
+			"helm RBAC %s drifted from config/rbac:\nexpected:\n  %s\nactual:\n  %s",
 			label, strings.Join(expNorm, "\n  "), strings.Join(actNorm, "\n  "),
 		)
 	}

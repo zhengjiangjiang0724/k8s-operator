@@ -164,8 +164,8 @@ const (
 // fields, and Status.Conditions must all be deeply copied).
 func TestConvertTo_DeepCopyIsolation(t *testing.T) {
 	src := fullyPopulatedAlpha()
-	src.ObjectMeta.Annotations = map[string]string{"owner": "team-a"}
-	src.ObjectMeta.Finalizers = []string{"myapp.example.com/webapp-finalizer"}
+	src.Annotations = map[string]string{"owner": "team-a"}
+	src.Finalizers = []string{"myapp.example.com/webapp-finalizer"}
 	snapshot := src.DeepCopy()
 
 	hub := &v1beta1.WebApp{}
@@ -174,9 +174,9 @@ func TestConvertTo_DeepCopyIsolation(t *testing.T) {
 	}
 
 	// Mutate every reference-typed field on the destination.
-	hub.ObjectMeta.Labels["app.kubernetes.io/managed-by"] = mutatedValue
-	hub.ObjectMeta.Annotations["owner"] = "team-b"
-	hub.ObjectMeta.Finalizers[0] = "mutated/finalizer"
+	hub.Labels["app.kubernetes.io/managed-by"] = mutatedValue
+	hub.Annotations["owner"] = "team-b"
+	hub.Finalizers[0] = "mutated/finalizer"
 	*hub.Spec.Replicas = 99
 	hub.Spec.Resources.Requests.CPU = "999m"
 	hub.Spec.Resources.Limits.Memory = "9Gi"
@@ -197,8 +197,8 @@ func TestConvertTo_DeepCopyIsolation(t *testing.T) {
 // v1alpha1 destination never mutates the v1beta1 source.
 func TestConvertFrom_DeepCopyIsolation(t *testing.T) {
 	alphaSeed := fullyPopulatedAlpha()
-	alphaSeed.ObjectMeta.Annotations = map[string]string{"owner": "team-a"}
-	alphaSeed.ObjectMeta.Finalizers = []string{"myapp.example.com/webapp-finalizer"}
+	alphaSeed.Annotations = map[string]string{"owner": "team-a"}
+	alphaSeed.Finalizers = []string{"myapp.example.com/webapp-finalizer"}
 
 	hub := &v1beta1.WebApp{}
 	if err := alphaSeed.ConvertTo(hub); err != nil {
@@ -212,9 +212,9 @@ func TestConvertFrom_DeepCopyIsolation(t *testing.T) {
 	}
 
 	// Mutate every reference-typed field on the destination.
-	dst.ObjectMeta.Labels["app.kubernetes.io/managed-by"] = mutatedValue
-	dst.ObjectMeta.Annotations["owner"] = "team-b"
-	dst.ObjectMeta.Finalizers[0] = "mutated/finalizer"
+	dst.Labels["app.kubernetes.io/managed-by"] = mutatedValue
+	dst.Annotations["owner"] = "team-b"
+	dst.Finalizers[0] = "mutated/finalizer"
 	*dst.Spec.Replicas = 42
 	dst.Spec.Resources.Requests.CPU = "500m"
 	dst.Spec.Resources.Limits.Memory = "4Gi"
