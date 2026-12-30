@@ -35,6 +35,8 @@ linters:
     modernize:
       disable:
         - omitzero
+        # Go 1.26 activates newexpr; keep Kubernetes ptr.To(...) idiom.
+        - newexpr
   exclusions:
     generated: lax
     rules:

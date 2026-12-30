@@ -148,6 +148,7 @@ limits: { cpu: 500m, memory: 128Mi }
 - [x] SSA Apply 迁移到新 API — `client.Apply` → `client.Client.Apply()`
 - [x] 顺便升级了第三方依赖 CVE：`golang.org/x/net` v0.47→v0.53，`go.opentelemetry.io/otel/*` v1.36→v1.40
 - [x] Go stdlib CVE — `go.mod` 升至 `go 1.25.10` + `toolchain go1.25.10`，govulncheck 报告 0 已调用漏洞
+- [x] 再次清除传递依赖可达 CVE，并将 `go.mod` 升至 `go 1.26.12`（修复版本要求 Go 1.26）；详见 `docs/SECURITY.md`
 
 ### Iteration 3（本次完成）
 - [x] SLO 定义 — `docs/SLO.md` 含 4 个 SLI、SLO 目标、错误预算、burn-rate 多窗口告警
@@ -179,7 +180,7 @@ limits: { cpu: 500m, memory: 128Mi }
 剩余持续投入项（不阻塞上线）：
 - 真实流量压测后调整 resource limits / MaxConcurrentReconciles
 - 镜像 base image 自动更新（Renovate / Dependabot）
-- 升级 Go 至 1.25.3+ 修剩余 stdlib CVE（需配 envtest 二进制升级窗口）
+- 持续跟踪新发布 CVE，并按 `docs/SECURITY.md` 复跑 `govulncheck`
 - OLM bundle（如果走 OperatorHub 发布）
 
 **结论：可以发布到 production**，按照 `chart/webapp-operator/README.md` § Production checklist 走完即可。

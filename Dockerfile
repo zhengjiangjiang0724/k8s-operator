@@ -4,7 +4,7 @@
 # architecture, and use Go's GOOS/GOARCH cross-compilation instead of QEMU.
 # This makes multi-arch builds ~10x faster (arm64 buildx via QEMU normally
 # takes 15-20 min; cross-compile finishes in <2 min).
-FROM --platform=$BUILDPLATFORM golang:1.25 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
