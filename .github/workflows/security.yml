@@ -44,11 +44,51 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install govulncheck
+        # Pin the latest golang.org/x/vuln release compatible with Go 1.25
+        # (v1.8.0+ require Go >= 1.26.0, breaking golang/govulncheck-action's
+        # hardcoded @latest install).
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+
       - name: Run govulncheck
-        uses: golang/govulncheck-action@7da72f730e37eeaad891fcff0a532d27ed737cd4 # v1.0.4
+        # Exit code 3 reports dependency vulnerabilities — surface them via
+        # warning, Job Summary, and artifact (matching Trivy's informational
+        # policy above) while still failing on non-0/non-3 tool errors.
+        run: |
+          GOBIN="$(go env GOBIN)"
+          if [ -z "$GOBIN" ]; then
+            GOBIN="$(go env GOPATH)/bin"
+          fi
+          set +e
+          "$GOBIN/govulncheck" ./... 2>&1 | tee govulncheck.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "## govulncheck Results"
+            echo ""
+            if [ "$rc" -eq 0 ]; then
+              echo "No vulnerabilities found."
+            elif [ "$rc" -eq 3 ]; then
+              echo "Known vulnerabilities were detected in dependencies (informational; see \`govulncheck-report\` artifact for full traces):"
+              echo ""
+              echo '```text'
+              grep -E '^(Vulnerability #|  Module:|    Found in:|    Fixed in:|Your code is affected|This scan also found)' govulncheck.txt || tail -n 30 govulncheck.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -eq 3 ]; then
+            echo "::warning title=govulncheck findings::govulncheck detected known vulnerabilities in dependencies (see Job Summary and govulncheck-report artifact)."
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+
+      - name: Upload govulncheck report as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          go-version-file: go.mod
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          name: govulncheck-report
+          path: govulncheck.txt
+          retention-days: 30
 
   trivy-fs:
     name: Trivy filesystem scan
