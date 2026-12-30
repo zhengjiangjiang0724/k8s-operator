@@ -106,6 +106,10 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
 
+.PHONY: check-helm-sync
+check-helm-sync: ## Verify Helm chart CRD and RBAC stay in sync with config/
+	go run ./hack/check-helm-sync
+
 ##@ Build
 
 .PHONY: build
