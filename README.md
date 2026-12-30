@@ -1,10 +1,10 @@
 # k8s-operator
 
-面向 Go 平台开发岗位面试的 Kubernetes Operator 实战项目
+基于 Kubebuilder v4 与 controller-runtime 的声明式应用编排 Kubernetes Operator，统一管理 Web 应用、Redis 缓存、CronJob 与 HPA 全生命周期
 
 # K8s Operator 项目技术设计文档
 
-> **项目定位**：面向 Go 平台开发岗位面试的 Kubernetes Operator 实战项目
+> **项目定位**：基于 Kubebuilder v4 与 controller-runtime 的声明式应用编排 Kubernetes Operator，统一管理 Web 应用、Redis 缓存、CronJob 与 HPA 全生命周期
 > **技术栈**：Go 1.25+ / Kubernetes 1.35+ / Kubebuilder v4 / controller-runtime v0.23
 > **文档版本**：v1.1 | **日期**：2026-05
 
@@ -42,7 +42,7 @@ Operator 自动创建 Deployment、Service、ConfigMap、Ingress
 | 更新流程   | 手动改多个文件   | 改 spec 一处，Operator 自动编排 |
 | 故障恢复   | 手动排查重建     | Operator 自动检测并修复         |
 
-### 1.4 为什么面试官看重
+### 1.4 核心工程特性
 
 1. **K8s 深度**：理解 controller 模式、Reconcile 循环、Finalizer、Webhook 等核心机制
 2. **Go 工程能力**：接口设计、错误处理、并发控制、client-go 使用
@@ -140,7 +140,7 @@ Kubebuilder = controller-runtime + controller-gen + kustomize
 1. **controller-gen**：Go 结构体 → CRD YAML 自动生成，包含 OpenAPI v3 validation
 2. **controller-runtime**：封装 Informer、Workqueue、Reconcile 循环，开发者只需关注业务逻辑
 3. **kustomize 集成**：开箱即用的 RBAC、部署清单生成
-4. **面试加分**：Kubebuilder 是当前最主流的 Operator 开发框架，阿里、字节等大厂广泛使用
+4. **社区生态成熟**：Kubebuilder 是 Kubernetes SIG-API-Machinery 官方维护的主流 Operator 开发框架，生产实践完善
 
 ### 3.3 项目最终选型
 
@@ -613,7 +613,7 @@ func (v *WebAppCustomValidator) ValidateDelete(ctx context.Context, obj *myappv1
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**关键面试点**：
+**核心机制说明**：
 
 1. **为什么用 Informer 而不是直接 list/get？**
 
@@ -981,24 +981,24 @@ kubectl get deploy,svc -l app.kubernetes.io/instance=webapp-sample
 
 ---
 
-## 9. 面试可讲亮点
+## 9. 核心架构设计深度解析（Design FAQ）
 
-### 亮点 1: Reconcile 幂等性与声明式 API
+### 设计要点 1: Reconcile 幂等性与声明式 API
 
-**面试官可能问**：*"为什么 Reconcile 必须是幂等的？"*
+**设计问题**：*"为什么 Reconcile 必须是幂等的？"*
 
-**回答要点**：
+**设计方案**：
 
 - K8s 是**声明式 API**，用户定义期望状态（spec），Operator 负责让实际状态趋近期望
 - Reconcile 可能被**反复触发**（事件、定时、手动），必须保证结果一致
 - 实现方式：`CreateOrUpdate` 替代 `Create`，Patch 替代 Update，先判断再操作
 - **类比**：就像 `systemd` 的 `ensure` 语义，执行 100 次和 1 次效果相同
 
-### 亮点 2: Informer 的 List-Watch 与断线重连
+### 设计要点 2: Informer 的 List-Watch 与断线重连
 
-**面试官可能问**：*"Informer 的 Watch 断开了怎么办？"*
+**设计问题**：*"Informer 的 Watch 断开了怎么办？"*
 
-**回答要点**：
+**设计方案**：
 
 - Informer 内部有**自动重连**机制
 - 重连时使用上次的 `resourceVersion`，从该位置继续 watch
@@ -1006,11 +1006,11 @@ kubectl get deploy,svc -l app.kubernetes.io/instance=webapp-sample
 - **DeltaFIFO** 去重：同一 object 的多个连续事件会合并，只处理最终态
 - **SharedInformer**：多个 Controller 共享一个 Informer，避免多个 Watch 连接
 
-### 亮点 3: Finalizer 优雅删除
+### 设计要点 3: Finalizer 优雅删除
 
-**面试官可能问**：*"Finalizer 是什么？和 OwnerReference 有什么区别？"*
+**设计问题**：*"Finalizer 是什么？和 OwnerReference 有什么区别？"*
 
-**回答要点**：
+**设计方案**：
 
 - **Finalizer**：在 object 的 `metadata.finalizers` 列表中的字符串，阻止物理删除
 - **删除流程**：`kubectl delete` → API Server 设 DeletionTimestamp → Controller 检测到 → 执行清理 → 移除 Finalizer → 物理删除
@@ -1018,22 +1018,22 @@ kubectl get deploy,svc -l app.kubernetes.io/instance=webapp-sample
 - **区别**：Finalizer 是**主动清理**（如删除云资源），OwnerReference 是**被动级联**（如删除子 Deploy）
 - **坑**：Finalizer 清理逻辑也必须幂等，否则删除卡死
 
-### 亮点 4: Status Subresource 隔离
+### 设计要点 4: Status Subresource 隔离
 
-**面试官可能问**：*"为什么 status 要作为 subresource？"*
+**设计问题**：*"为什么 status 要作为 subresource？"*
 
-**回答要点**：
+**设计方案**：
 
 - **防止覆盖**：用户更新 spec 和 Controller 更新 status 不会冲突
 - **权限分离**：RBAC 可以只允许 Controller 更新 status
 - **API 语义**：`/status` 子路径，`Update()` 和 `Patch()` 仅作用于 status 字段
 - **实现**：CRD spec 中设置 `subresources.status: {}`，代码中用 `r.Status().Patch()`
 
-### 亮点 5: Server-Side Apply (SSA)
+### 设计要点 5: Server-Side Apply (SSA)
 
-**面试官可能问**：*"SSA 和传统的 Create/Update 有什么区别？"*
+**设计问题**：*"SSA 和传统的 Create/Update 有什么区别？"*
 
-**回答要点**：
+**设计方案**：
 
 - **Create/Update**：全量替换，多个 Controller 操作同一资源时会冲突
 - **SSA**：按 field 划分 ownership，多个 manager 可以管理不同字段
@@ -1041,11 +1041,11 @@ kubectl get deploy,svc -l app.kubernetes.io/instance=webapp-sample
 - **ForceOwnership**：解决 conflict（需谨慎使用）
 - **类比**：Git merge vs Git rebase — SSA 是智能合并
 
-### 亮点 6: Controller 的 Requeue 策略
+### 设计要点 6: Controller 的 Requeue 策略
 
-**面试官可能问**：*"什么时候应该 Requeue？"*
+**设计问题**：*"什么时候应该 Requeue？"*
 
-**回答要点**：
+**设计方案**：
 
 | 场景           | 策略                     | 代码                                         |
 | -------------- | ------------------------ | -------------------------------------------- |
@@ -1054,11 +1054,11 @@ kubectl get deploy,svc -l app.kubernetes.io/instance=webapp-sample
 | 临时错误       | 返回 error（指数退避）   | `return ctrl.Result{}, err`                  |
 | 永久错误       | 不 Requeue + 更新 status | `return ctrl.Result{}, nil`                  |
 
-### 亮点 7: 多版本 API 兼容性
+### 设计要点 7: 多版本 API 兼容性
 
-**面试官可能问**：*"如果将来要支持 v1alpha2 怎么办？"*
+**设计问题**：*"如果将来要支持 v1alpha2 怎么办？"*
 
-**回答要点**：
+**设计方案**：
 
 - **转换 Webhook**：`conversion webhook` 实现 v1alpha1 ↔ v1alpha2 转换
 - **存储版本**：只有一个版本设置 `storage: true`，其他版本自动转换
@@ -1113,7 +1113,7 @@ mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 ```
 
 - Leader 通过 Lease 对象选举，宕机后 15s 内自动切换
-- **面试延伸**：Lease 对象是什么？（coordination.k8s.io/v1 资源）
+- **实现原理**：基于 `coordination.k8s.io/v1` `Lease` 对象实现分布式锁与租约续期
 
 ### 坑 3: 缓存不一致
 
@@ -1381,4 +1381,4 @@ kubebuilder create webhook --group myapp --version v1alpha1 --kind WebApp \
 
 ---
 
-*本文档为面试准备专用，实际生产环境还需考虑：多集群支持、多租户隔离、性能调优、升级策略等。*
+*后续演进规划：多集群联邦分发、多租户配额隔离、大规模 Reconcile 并发调优与平滑版本升级策略。*
