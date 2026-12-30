@@ -34,6 +34,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	myappv1alpha1 "github.com/example/webapp-operator/api/v1alpha1"
@@ -301,6 +303,109 @@ func TestReconcileIngressDisabledWithExisting(t *testing.T) {
 	err := c.Get(context.Background(), types.NamespacedName{Name: "ingress-cleanup", Namespace: "default"}, &networkingv1.Ingress{})
 	if err == nil {
 		t.Error("expected Ingress to be deleted")
+	}
+}
+
+// TestUpdateStatusSkipsRedundantPatch verifies that updateStatus does not
+// issue a Status().Patch call when the mutated status equals the previous one.
+func TestUpdateStatusSkipsRedundantPatch(t *testing.T) {
+	s := newTestScheme(t)
+	webapp := newTestWebApp("noop-status")
+
+	patchCount := 0
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(webapp).
+		WithStatusSubresource(&myappv1alpha1.WebApp{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(
+				ctx context.Context,
+				cl client.Client,
+				subResourceName string,
+				obj client.Object,
+				patch client.Patch,
+				opts ...client.SubResourcePatchOption,
+			) error {
+				patchCount++
+				return cl.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+
+	r := &WebAppReconciler{
+		Client:   c,
+		Scheme:   s,
+		Recorder: record.NewFakeRecorder(10),
+	}
+
+	// First call: changes status (sets ServiceName) -> must issue 1 patch.
+	if err := r.updateStatus(context.Background(), webapp, func(st *myappv1alpha1.WebAppStatus) {
+		st.ServiceName = "noop-status"
+	}); err != nil {
+		t.Fatalf("first updateStatus failed: %v", err)
+	}
+	if patchCount != 1 {
+		t.Fatalf("expected 1 status patch on change, got %d", patchCount)
+	}
+
+	// Second call: identical status -> must skip Status().Patch completely.
+	if err := r.updateStatus(context.Background(), webapp, func(st *myappv1alpha1.WebAppStatus) {
+		st.ServiceName = "noop-status"
+	}); err != nil {
+		t.Fatalf("second updateStatus failed: %v", err)
+	}
+	if patchCount != 1 {
+		t.Errorf("expected no additional status patch when unchanged, got %d total", patchCount)
+	}
+}
+
+// TestWebAppPredicate verifies that webappPredicate filters status/finalizer-only
+// updates while passing spec changes, annotation changes, and deletions.
+func TestWebAppPredicate(t *testing.T) {
+	pred := webappPredicate()
+
+	base := newTestWebApp("pred-test")
+	if !pred.Create(event.CreateEvent{Object: base}) {
+		t.Error("expected CreateEvent to pass")
+	}
+	if !pred.Delete(event.DeleteEvent{Object: base}) {
+		t.Error("expected DeleteEvent to pass")
+	}
+
+	// Status-only update (same generation, same annotations, no DeletionTimestamp)
+	statusChanged := base.DeepCopy()
+	statusChanged.Status.Phase = myappv1alpha1.PhaseRunning
+	if pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: statusChanged}) {
+		t.Error("expected status-only UpdateEvent to be filtered out")
+	}
+
+	// Finalizer-only update
+	finalizerChanged := base.DeepCopy()
+	finalizerChanged.Finalizers = append(finalizerChanged.Finalizers, "extra/finalizer")
+	if pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: finalizerChanged}) {
+		t.Error("expected finalizer-only UpdateEvent to be filtered out")
+	}
+
+	// Spec/Generation update
+	genChanged := base.DeepCopy()
+	genChanged.Generation++
+	if !pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: genChanged}) {
+		t.Error("expected generation-changed UpdateEvent to pass")
+	}
+
+	// Annotation update
+	annChanged := base.DeepCopy()
+	annChanged.Annotations = map[string]string{"example.com/trigger": "1"}
+	if !pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: annChanged}) {
+		t.Error("expected annotation-changed UpdateEvent to pass")
+	}
+
+	// DeletionTimestamp transition (finalizer-protected deletion)
+	now := metav1.Now()
+	deleting := base.DeepCopy()
+	deleting.DeletionTimestamp = &now
+	if !pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: deleting}) {
+		t.Error("expected DeletionTimestamp transition UpdateEvent to pass")
 	}
 }
 

@@ -11,6 +11,7 @@ You may obtain a copy of the License at
 package v1alpha1
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 
 	v1beta1 "github.com/example/webapp-operator/api/v1beta1"
@@ -19,13 +20,13 @@ import (
 // ConvertTo converts this WebApp (v1alpha1) to the Hub version (v1beta1).
 //
 // v1beta1 currently has the same schema as v1alpha1, so the conversion is
-// a straight field copy. When v1beta1 grows new fields, populate them here
+// a deep field copy. When v1beta1 grows new fields, populate them here
 // with sensible defaults; when v1beta1 drops fields, surface a warning via
 // the API Server's conversionReviewVersions response.
 func (src *WebApp) ConvertTo(dstRaw conversion.Hub) error {
 	dst := dstRaw.(*v1beta1.WebApp)
 
-	dst.ObjectMeta = src.ObjectMeta
+	src.ObjectMeta.DeepCopyInto(&dst.ObjectMeta)
 	dst.Spec = convertSpecToV1Beta1(src.Spec)
 	dst.Status = convertStatusToV1Beta1(src.Status)
 
@@ -36,17 +37,36 @@ func (src *WebApp) ConvertTo(dstRaw conversion.Hub) error {
 func (dst *WebApp) ConvertFrom(srcRaw conversion.Hub) error {
 	src := srcRaw.(*v1beta1.WebApp)
 
-	dst.ObjectMeta = src.ObjectMeta
+	src.ObjectMeta.DeepCopyInto(&dst.ObjectMeta)
 	dst.Spec = convertSpecFromV1Beta1(src.Spec)
 	dst.Status = convertStatusFromV1Beta1(src.Status)
 
 	return nil
 }
 
+func cloneInt32Ptr(p *int32) *int32 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneConditions(src []metav1.Condition) []metav1.Condition {
+	if src == nil {
+		return nil
+	}
+	dst := make([]metav1.Condition, len(src))
+	for i := range src {
+		src[i].DeepCopyInto(&dst[i])
+	}
+	return dst
+}
+
 func convertSpecToV1Beta1(src WebAppSpec) v1beta1.WebAppSpec {
 	dst := v1beta1.WebAppSpec{
 		Image:          src.Image,
-		Replicas:       src.Replicas,
+		Replicas:       cloneInt32Ptr(src.Replicas),
 		Port:           src.Port,
 		ServiceType:    src.ServiceType,
 		EnableIngress:  src.EnableIngress,
@@ -74,10 +94,10 @@ func convertSpecToV1Beta1(src WebAppSpec) v1beta1.WebAppSpec {
 	}
 	if src.Autoscaling != nil {
 		dst.Autoscaling = &v1beta1.AutoscalingSpec{
-			MinReplicas:                       src.Autoscaling.MinReplicas,
+			MinReplicas:                       cloneInt32Ptr(src.Autoscaling.MinReplicas),
 			MaxReplicas:                       src.Autoscaling.MaxReplicas,
-			TargetCPUUtilizationPercentage:    src.Autoscaling.TargetCPUUtilizationPercentage,
-			TargetMemoryUtilizationPercentage: src.Autoscaling.TargetMemoryUtilizationPercentage,
+			TargetCPUUtilizationPercentage:    cloneInt32Ptr(src.Autoscaling.TargetCPUUtilizationPercentage),
+			TargetMemoryUtilizationPercentage: cloneInt32Ptr(src.Autoscaling.TargetMemoryUtilizationPercentage),
 		}
 	}
 	return dst
@@ -86,7 +106,7 @@ func convertSpecToV1Beta1(src WebAppSpec) v1beta1.WebAppSpec {
 func convertSpecFromV1Beta1(src v1beta1.WebAppSpec) WebAppSpec {
 	dst := WebAppSpec{
 		Image:          src.Image,
-		Replicas:       src.Replicas,
+		Replicas:       cloneInt32Ptr(src.Replicas),
 		Port:           src.Port,
 		ServiceType:    src.ServiceType,
 		EnableIngress:  src.EnableIngress,
@@ -114,10 +134,10 @@ func convertSpecFromV1Beta1(src v1beta1.WebAppSpec) WebAppSpec {
 	}
 	if src.Autoscaling != nil {
 		dst.Autoscaling = &AutoscalingSpec{
-			MinReplicas:                       src.Autoscaling.MinReplicas,
+			MinReplicas:                       cloneInt32Ptr(src.Autoscaling.MinReplicas),
 			MaxReplicas:                       src.Autoscaling.MaxReplicas,
-			TargetCPUUtilizationPercentage:    src.Autoscaling.TargetCPUUtilizationPercentage,
-			TargetMemoryUtilizationPercentage: src.Autoscaling.TargetMemoryUtilizationPercentage,
+			TargetCPUUtilizationPercentage:    cloneInt32Ptr(src.Autoscaling.TargetCPUUtilizationPercentage),
+			TargetMemoryUtilizationPercentage: cloneInt32Ptr(src.Autoscaling.TargetMemoryUtilizationPercentage),
 		}
 	}
 	return dst
@@ -145,9 +165,7 @@ func convertStatusToV1Beta1(src WebAppStatus) v1beta1.WebAppStatus {
 		ServiceName:        src.ServiceName,
 		IngressURL:         src.IngressURL,
 		ObservedGeneration: src.ObservedGeneration,
-		// metav1.Condition is shared across API groups — direct slice
-		// alias is safe because the underlying type is identical.
-		Conditions: src.Conditions,
+		Conditions:         cloneConditions(src.Conditions),
 	}
 }
 
@@ -159,6 +177,6 @@ func convertStatusFromV1Beta1(src v1beta1.WebAppStatus) WebAppStatus {
 		ServiceName:        src.ServiceName,
 		IngressURL:         src.IngressURL,
 		ObservedGeneration: src.ObservedGeneration,
-		Conditions:         src.Conditions,
+		Conditions:         cloneConditions(src.Conditions),
 	}
 }

@@ -153,3 +153,80 @@ func TestConvertTo_ResourcesPartial(t *testing.T) {
 		t.Errorf("expected nil Limits, got %+v", hub.Spec.Resources.Limits)
 	}
 }
+
+const (
+	mutatedValue = "mutated"
+	mutatedPath  = "/mutated"
+)
+
+// TestConvertTo_DeepCopyIsolation verifies that mutating the converted v1beta1
+// object never mutates the v1alpha1 source (ObjectMeta maps/slices, pointer
+// fields, and Status.Conditions must all be deeply copied).
+func TestConvertTo_DeepCopyIsolation(t *testing.T) {
+	src := fullyPopulatedAlpha()
+	src.Annotations = map[string]string{"owner": "team-a"}
+	src.Finalizers = []string{"myapp.example.com/webapp-finalizer"}
+	snapshot := src.DeepCopy()
+
+	hub := &v1beta1.WebApp{}
+	if err := src.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo failed: %v", err)
+	}
+
+	// Mutate every reference-typed field on the destination.
+	hub.Labels["app.kubernetes.io/managed-by"] = mutatedValue
+	hub.Annotations["owner"] = "team-b"
+	hub.Finalizers[0] = "mutated/finalizer"
+	*hub.Spec.Replicas = 99
+	hub.Spec.Resources.Requests.CPU = "999m"
+	hub.Spec.Resources.Limits.Memory = "9Gi"
+	hub.Spec.Env[0].Value = "staging"
+	hub.Spec.HealthCheck.Path = mutatedPath
+	*hub.Spec.Autoscaling.MinReplicas = 50
+	*hub.Spec.Autoscaling.TargetCPUUtilizationPercentage = 10
+	*hub.Spec.Autoscaling.TargetMemoryUtilizationPercentage = 20
+	hub.Status.Conditions[0].Status = metav1.ConditionFalse
+	hub.Status.Conditions[0].Message = mutatedValue
+
+	if !reflect.DeepEqual(src, snapshot) {
+		t.Errorf("mutating ConvertTo destination corrupted source\n--- expected:\n%+v\n--- got:\n%+v", snapshot, src)
+	}
+}
+
+// TestConvertFrom_DeepCopyIsolation verifies that mutating the converted
+// v1alpha1 destination never mutates the v1beta1 source.
+func TestConvertFrom_DeepCopyIsolation(t *testing.T) {
+	alphaSeed := fullyPopulatedAlpha()
+	alphaSeed.Annotations = map[string]string{"owner": "team-a"}
+	alphaSeed.Finalizers = []string{"myapp.example.com/webapp-finalizer"}
+
+	hub := &v1beta1.WebApp{}
+	if err := alphaSeed.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo failed: %v", err)
+	}
+	hubSnapshot := hub.DeepCopy()
+
+	dst := &v1alpha1.WebApp{}
+	if err := dst.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom failed: %v", err)
+	}
+
+	// Mutate every reference-typed field on the destination.
+	dst.Labels["app.kubernetes.io/managed-by"] = mutatedValue
+	dst.Annotations["owner"] = "team-b"
+	dst.Finalizers[0] = "mutated/finalizer"
+	*dst.Spec.Replicas = 42
+	dst.Spec.Resources.Requests.CPU = "500m"
+	dst.Spec.Resources.Limits.Memory = "4Gi"
+	dst.Spec.Env[0].Value = "dev"
+	dst.Spec.HealthCheck.Path = mutatedPath
+	*dst.Spec.Autoscaling.MinReplicas = 30
+	*dst.Spec.Autoscaling.TargetCPUUtilizationPercentage = 15
+	*dst.Spec.Autoscaling.TargetMemoryUtilizationPercentage = 25
+	dst.Status.Conditions[0].Status = metav1.ConditionFalse
+	dst.Status.Conditions[0].Message = mutatedValue
+
+	if !reflect.DeepEqual(hub, hubSnapshot) {
+		t.Errorf("mutating ConvertFrom destination corrupted hub source\n--- expected:\n%+v\n--- got:\n%+v", hubSnapshot, hub)
+	}
+}

@@ -18,10 +18,10 @@ package controller
 
 import (
 	"context"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	myappv1alpha1 "github.com/example/webapp-operator/api/v1alpha1"
+	"github.com/example/webapp-operator/internal/pkg/condition"
+	appmetrics "github.com/example/webapp-operator/internal/pkg/metrics"
 )
 
 var _ = Describe("WebApp Controller", func() {
@@ -81,47 +83,25 @@ var _ = Describe("WebApp Controller", func() {
 				_ = k8sClient.Update(ctx, webapp)
 				_ = k8sClient.Delete(ctx, webapp)
 			}
+			// Clean up sub-resources since envtest has no garbage collector
+			_ = k8sClient.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: namespace}})
+			_ = k8sClient.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: namespace}})
 		})
 
-		It("should add finalizer on first reconcile", func() {
+		It("should add finalizer, create resources, and set Creating phase in a single reconcile", func() {
 			reconciler := newReconciler()
 
-			// First reconcile: adds finalizer
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // Requeue deprecated but still used in controller
+			Expect(result).To(Equal(reconcile.Result{}))
 
-			// Verify finalizer was added
+			// Verify finalizer and status were updated in the same reconcile
 			webapp := &myappv1alpha1.WebApp{}
 			Expect(k8sClient.Get(ctx, namespacedName, webapp)).To(Succeed())
 			Expect(webapp.Finalizers).To(ContainElement("myapp.example.com/webapp-finalizer"))
-		})
-
-		It("should set Creating phase after finalizer", func() {
-			reconciler := newReconciler()
-
-			// First reconcile: adds finalizer
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Second reconcile: sets Creating phase
-			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeTrue()) //nolint:staticcheck // Requeue deprecated but still used in controller
-
-			webapp := &myappv1alpha1.WebApp{}
-			Expect(k8sClient.Get(ctx, namespacedName, webapp)).To(Succeed())
 			Expect(webapp.Status.Phase).To(Equal(myappv1alpha1.PhaseCreating))
-		})
-
-		It("should create Deployment and Service after setup", func() {
-			reconciler := newReconciler()
-
-			// Run multiple reconcile cycles to get past finalizer + phase setup
-			for range 3 {
-				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
-				Expect(err).NotTo(HaveOccurred())
-			}
+			Expect(webapp.Status.ServiceName).To(Equal(resourceName))
+			Expect(webapp.Status.ObservedGeneration).To(Equal(webapp.Generation))
 
 			// Verify Deployment was created
 			deploy := &appsv1.Deployment{}
@@ -133,12 +113,24 @@ var _ = Describe("WebApp Controller", func() {
 			svc := &corev1.Service{}
 			Expect(k8sClient.Get(ctx, namespacedName, svc)).To(Succeed())
 			Expect(svc.Spec.Ports[0].Port).To(Equal(int32(80)))
+		})
 
-			// Verify status was updated
-			webapp := &myappv1alpha1.WebApp{}
-			Expect(k8sClient.Get(ctx, namespacedName, webapp)).To(Succeed())
-			Expect(webapp.Status.ServiceName).To(Equal(resourceName))
-			Expect(webapp.Status.ObservedGeneration).To(Equal(webapp.Generation))
+		It("should skip redundant Status().Patch when status is unchanged", func() {
+			reconciler := newReconciler()
+
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			before := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, namespacedName, before)).To(Succeed())
+
+			// Reconcile again without any spec or Deployment changes
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			after := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, namespacedName, after)).To(Succeed())
+			Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
 		})
 	})
 
@@ -228,15 +220,13 @@ var _ = Describe("WebApp Controller", func() {
 		It("should set Running phase and conditions when all replicas are ready", func() {
 			reconciler := newReconciler()
 
-			// Initial reconcile cycles: finalizer → phase → create resources
-			for range 3 {
-				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
-				Expect(err).NotTo(HaveOccurred())
-			}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
 
 			// Simulate the Deployment controller by updating status to fully ready
 			deploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			deploy.Status.ObservedGeneration = deploy.Generation
 			deploy.Status.ReadyReplicas = 2
 			deploy.Status.Replicas = 2
 			deploy.Status.UpdatedReplicas = 2
@@ -246,7 +236,7 @@ var _ = Describe("WebApp Controller", func() {
 			// Reconcile again to pick up the new deployment status
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
+			Expect(result).To(Equal(reconcile.Result{}))
 
 			// Verify phase and replica counts
 			webapp := &myappv1alpha1.WebApp{}
@@ -261,9 +251,183 @@ var _ = Describe("WebApp Controller", func() {
 			for _, c := range webapp.Status.Conditions {
 				condMap[c.Type] = c.Status
 			}
-			Expect(condMap["Available"]).To(Equal(metav1.ConditionTrue))
-			Expect(condMap["Progressing"]).To(Equal(metav1.ConditionFalse))
-			Expect(condMap["Degraded"]).To(Equal(metav1.ConditionFalse))
+			Expect(condMap[condition.TypeAvailable]).To(Equal(metav1.ConditionTrue))
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionFalse))
+			Expect(condMap[condition.TypeDegraded]).To(Equal(metav1.ConditionFalse))
+		})
+
+		It("should NOT mark Running when ObservedGeneration is stale during rolling update", func() {
+			reconciler := newReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			// Reach Running on generation 1
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			gen1 := deploy.Generation
+			deploy.Status.ObservedGeneration = gen1
+			deploy.Status.Replicas = 2
+			deploy.Status.UpdatedReplicas = 2
+			deploy.Status.AvailableReplicas = 2
+			deploy.Status.ReadyReplicas = 2
+			Expect(k8sClient.Status().Update(ctx, deploy)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			// Update image so Deployment.Generation increments, while Deployment status
+			// still reflects old ObservedGeneration and old ready pods.
+			webapp := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			webapp.Spec.Image = "nginx:1.27"
+			Expect(k8sClient.Update(ctx, webapp)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			Expect(webapp.Status.Phase).To(Equal(myappv1alpha1.PhaseUpdating))
+			condMap := make(map[string]metav1.ConditionStatus)
+			for _, c := range webapp.Status.Conditions {
+				condMap[c.Type] = c.Status
+			}
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionTrue))
+		})
+
+		It("should NOT mark Running when UpdatedReplicas is less than desired while old pods are ready", func() {
+			reconciler := newReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 3
+			deploy.Status.UpdatedReplicas = 1
+			deploy.Status.AvailableReplicas = 2
+			deploy.Status.ReadyReplicas = 2
+			Expect(k8sClient.Status().Update(ctx, deploy)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			webapp := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			Expect(webapp.Status.Phase).To(Equal(myappv1alpha1.PhaseUpdating))
+			condMap := make(map[string]metav1.ConditionStatus)
+			for _, c := range webapp.Status.Conditions {
+				condMap[c.Type] = c.Status
+			}
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionTrue))
+		})
+
+		It("should flip Available back to False when pods drop below desired", func() {
+			reconciler := newReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			// First transition to healthy Running
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 2
+			deploy.Status.UpdatedReplicas = 2
+			deploy.Status.AvailableReplicas = 2
+			deploy.Status.ReadyReplicas = 2
+			Expect(k8sClient.Status().Update(ctx, deploy)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			// Simulate pod crash dropping available/ready below desired
+			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			deploy.Status.AvailableReplicas = 1
+			deploy.Status.ReadyReplicas = 1
+			Expect(k8sClient.Status().Update(ctx, deploy)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			webapp := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			Expect(webapp.Status.Phase).To(Equal(myappv1alpha1.PhaseUpdating))
+			condMap := make(map[string]metav1.ConditionStatus)
+			for _, c := range webapp.Status.Conditions {
+				condMap[c.Type] = c.Status
+			}
+			Expect(condMap[condition.TypeAvailable]).To(Equal(metav1.ConditionFalse))
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionTrue))
+		})
+
+		It("should transition to Failed and Degraded=True on ProgressDeadlineExceeded", func() {
+			reconciler := newReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 2
+			deploy.Status.UpdatedReplicas = 2
+			deploy.Status.AvailableReplicas = 0
+			deploy.Status.ReadyReplicas = 0
+			deploy.Status.Conditions = []appsv1.DeploymentCondition{
+				{
+					Type:    appsv1.DeploymentProgressing,
+					Status:  corev1.ConditionFalse,
+					Reason:  "ProgressDeadlineExceeded",
+					Message: "ReplicaSet has timed out progressing.",
+				},
+			}
+			Expect(k8sClient.Status().Update(ctx, deploy)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			webapp := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			Expect(webapp.Status.Phase).To(Equal(myappv1alpha1.PhaseFailed))
+			condMap := make(map[string]metav1.ConditionStatus)
+			for _, c := range webapp.Status.Conditions {
+				condMap[c.Type] = c.Status
+			}
+			Expect(condMap[condition.TypeDegraded]).To(Equal(metav1.ConditionTrue))
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionFalse))
+			Expect(condMap[condition.TypeAvailable]).To(Equal(metav1.ConditionFalse))
+		})
+
+		It("should handle scaling to zero replicas gracefully", func() {
+			webapp := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			webapp.Spec.Replicas = ptr.To(int32(0))
+			Expect(k8sClient.Update(ctx, webapp)).To(Succeed())
+
+			reconciler := newReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			deploy := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, nn, deploy)).To(Succeed())
+			deploy.Status.ObservedGeneration = deploy.Generation
+			deploy.Status.Replicas = 0
+			deploy.Status.UpdatedReplicas = 0
+			deploy.Status.AvailableReplicas = 0
+			deploy.Status.ReadyReplicas = 0
+			Expect(k8sClient.Status().Update(ctx, deploy)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, nn, webapp)).To(Succeed())
+			Expect(webapp.Status.Phase).To(Equal(myappv1alpha1.PhaseRunning))
+			Expect(webapp.Status.DesiredReplicas).To(Equal(int32(0)))
+			condMap := make(map[string]metav1.ConditionStatus)
+			for _, c := range webapp.Status.Conditions {
+				condMap[c.Type] = c.Status
+			}
+			Expect(condMap[condition.TypeAvailable]).To(Equal(metav1.ConditionTrue))
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionFalse))
+			Expect(condMap[condition.TypeDegraded]).To(Equal(metav1.ConditionFalse))
 		})
 
 		It("should set Updating phase when deployment is partially updated", func() {
@@ -416,7 +580,9 @@ var _ = Describe("WebApp Controller", func() {
 				_ = k8sClient.Update(ctx, webapp)
 				_ = k8sClient.Delete(ctx, webapp)
 			}
-			// Clean up owned HPA (no GC in envtest)
+			// Clean up owned sub-resources (no GC in envtest)
+			_ = k8sClient.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: hpaName, Namespace: namespace}})
+			_ = k8sClient.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: hpaName, Namespace: namespace}})
 			hpa := &autoscalingv2.HorizontalPodAutoscaler{}
 			if err := k8sClient.Get(ctx, nn, hpa); err == nil {
 				_ = k8sClient.Delete(ctx, hpa)
@@ -473,6 +639,34 @@ var _ = Describe("WebApp Controller", func() {
 			Expect(deploy2.Spec.Replicas).NotTo(BeNil())
 			Expect(*deploy2.Spec.Replicas).To(Equal(int32(5)),
 				"reconcile must not reset HPA's replica count (Deployment.Spec.Replicas not owned by us)")
+
+			By("verifying HPA-scaled Deployment converges to Running with DesiredReplicas=5 and matching gauge")
+			deploy2.Status.ObservedGeneration = deploy2.Generation
+			deploy2.Status.Replicas = 5
+			deploy2.Status.UpdatedReplicas = 5
+			deploy2.Status.AvailableReplicas = 5
+			deploy2.Status.ReadyReplicas = 5
+			Expect(k8sClient.Status().Update(ctx, deploy2)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+			Expect(err).NotTo(HaveOccurred())
+
+			wa := &myappv1alpha1.WebApp{}
+			Expect(k8sClient.Get(ctx, nn, wa)).To(Succeed())
+			Expect(wa.Status.DesiredReplicas).To(Equal(int32(5)))
+			Expect(wa.Status.ReadyReplicas).To(Equal(int32(5)))
+			Expect(wa.Status.Phase).To(Equal(myappv1alpha1.PhaseRunning))
+
+			condMap := make(map[string]metav1.ConditionStatus)
+			for _, c := range wa.Status.Conditions {
+				condMap[c.Type] = c.Status
+			}
+			Expect(condMap[condition.TypeAvailable]).To(Equal(metav1.ConditionTrue))
+			Expect(condMap[condition.TypeProgressing]).To(Equal(metav1.ConditionFalse))
+			Expect(condMap[condition.TypeDegraded]).To(Equal(metav1.ConditionFalse))
+
+			desiredGauge := testutil.ToFloat64(appmetrics.WebAppReplicasDesired.WithLabelValues(hpaName, namespace))
+			Expect(desiredGauge).To(Equal(float64(5)))
 		})
 
 		It("should delete HPA when Autoscaling is removed", func() {
