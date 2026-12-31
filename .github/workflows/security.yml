@@ -11,7 +11,8 @@ name: Security
 #     made non-blocking so a misconfigured repo doesn't fail CI.
 #   - SARIF stored as workflow artifact (always available, no special perms).
 #
-# This workflow does NOT block merge: scans inform, humans decide.
+# govulncheck is a merge gate: reachable findings fail the job.
+# Trivy filesystem and image scans stay informational: they inform, humans decide.
 
 on:
   push:
@@ -45,15 +46,13 @@ jobs:
           go-version-file: go.mod
 
       - name: Install govulncheck
-        # Pin the latest golang.org/x/vuln release compatible with Go 1.25
-        # (v1.8.0+ require Go >= 1.26.0, breaking golang/govulncheck-action's
-        # hardcoded @latest install).
+        # Pin govulncheck v1.7.0 instead of @latest so CI stays on the
+        # scanner release already validated for this repository.
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
 
       - name: Run govulncheck
-        # Exit code 3 reports dependency vulnerabilities — surface them via
-        # warning, Job Summary, and artifact (matching Trivy's informational
-        # policy above) while still failing on non-0/non-3 tool errors.
+        # Default symbol scan fails the job on reachable findings (exit 3).
+        # Keep the text report as a Job Summary and artifact for review.
         run: |
           GOBIN="$(go env GOBIN)"
           if [ -z "$GOBIN" ]; then
@@ -69,18 +68,16 @@ jobs:
             if [ "$rc" -eq 0 ]; then
               echo "No vulnerabilities found."
             elif [ "$rc" -eq 3 ]; then
-              echo "Known vulnerabilities were detected in dependencies (informational; see \`govulncheck-report\` artifact for full traces):"
+              echo "Known reachable vulnerabilities were detected (see \`govulncheck-report\` artifact for full traces):"
               echo ""
               echo '```text'
               grep -E '^(Vulnerability #|  Module:|    Found in:|    Fixed in:|Your code is affected|This scan also found)' govulncheck.txt || tail -n 30 govulncheck.txt
               echo '```'
+            else
+              echo "govulncheck failed with exit code ${rc}."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$rc" -eq 3 ]; then
-            echo "::warning title=govulncheck findings::govulncheck detected known vulnerabilities in dependencies (see Job Summary and govulncheck-report artifact)."
-          elif [ "$rc" -ne 0 ]; then
-            exit "$rc"
-          fi
+          exit "$rc"
 
       - name: Upload govulncheck report as artifact
         if: always()

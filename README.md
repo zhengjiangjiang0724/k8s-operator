@@ -5,7 +5,7 @@
 # K8s Operator 项目技术设计文档
 
 > **项目定位**：基于 Kubebuilder v4 与 controller-runtime 的声明式应用编排 Kubernetes Operator，统一管理 Web 应用、Redis 缓存、CronJob 与 HPA 全生命周期
-> **技术栈**：Go 1.25+ / Kubernetes 1.35+ / Kubebuilder v4 / controller-runtime v0.23
+> **技术栈**：Go 1.26+ / Kubernetes 1.35+ / Kubebuilder v4 / controller-runtime v0.23
 > **文档版本**：v1.1 | **日期**：2026-05
 
 ---
@@ -152,7 +152,7 @@ Kubebuilder = controller-runtime + controller-gen + kustomize
 │  运行时:    controller-runtime v0.23         │
 │  客户端:    client-go (通过 controller-runtime│
 │             封装，必要时直接使用)             │
-│  Go 版本:   1.25+                            │
+│  Go 版本:   1.26+                            │
 │  K8s 版本:  1.35+                            │
 └──────────────────────────────────────────────┘
 ```
@@ -1332,7 +1332,7 @@ func main() {
 
 ### 前置条件
 
-- Go 1.25+
+- Go 1.26+
 - Kubebuilder v4
 - 一个 Kubernetes 集群（可以使用 kind 创建本地集群）
 
